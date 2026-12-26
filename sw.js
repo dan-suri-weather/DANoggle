@@ -1,6 +1,6 @@
 // Offline copy of DANoggle. If any game file changes, increase the number below:
 // the device then fetches the new version, and shows it the next time the game is opened.
-var CACHE = 'danoggle-1';
+var CACHE = 'danoggle-3';
 var FILES = ['./', 'index.html', 'danoggle-engine.js', 'words-en.txt', 'words-nl.txt', 'defs-en.txt', 'defs-nl.txt', 'manifest.webmanifest', 'icon-180.png', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', function (e) {

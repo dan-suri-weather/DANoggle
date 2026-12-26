@@ -103,6 +103,7 @@
     white-space: nowrap; max-width: 100%; overflow: hidden; padding: 0 12px; border-radius: 10px; flex: none;
   }
   #word small { font-size: 16px; font-weight: 600; letter-spacing: 0; }
+  #word.two { line-height: 19px; }
   #word.good { background: var(--good); color: #fff; }
   #word.again { background: var(--again); color: #000; }
   #word.bad { background: var(--bad); color: #fff; }
@@ -388,10 +389,12 @@
     var pw = S.opts.power;
     [['haltBtn', 'Halt', S.halt], ['hunchBtn', 'Hunch', 0], ['tripleBtn', 'Triple it', S.triple]].forEach(function (x) {
       var b = $(x[0]);
-      b.style.display = pw && !(x[0] === 'haltBtn' && !S.limit) ? '' : 'none';
+      // Only touch a button when something changes: iPad Safari drops a tap if the button is rewritten under the finger.
+      var look = [pw && !(x[0] === 'haltBtn' && !S.limit) ? '' : 'none', x[2] > 0 ? x[1] + ' ' + Math.ceil(x[2]) : x[1], !running || S.uses <= 0 && !(x[2] > 0)];
+      if (b.look === look.join('|')) return;
+      b.look = look.join('|');
+      b.style.display = look[0]; b.textContent = look[1]; b.disabled = look[2];
       b.classList.toggle('live', x[2] > 0);
-      b.textContent = x[2] > 0 ? x[1] + ' ' + Math.ceil(x[2]) : x[1];
-      b.disabled = !running || S.uses <= 0 && !(x[2] > 0);
     });
     $('turnBtn').disabled = !running;
     $('count').textContent = plural(S.found.length, 'word') + (pw ? ' · ' + plural(S.uses, 'power-up') + ' left' : '');
@@ -500,8 +503,11 @@
 
   // ---------- Making words: drag across, or tap one by one ----------
   var press = null;     // the finger now on the grid: { moved, start }
-  function tileAt(e, loose) {
-    var b = gridEl.getBoundingClientRect(), x = (e.clientX - b.left) / b.width * 100, y = (e.clientY - b.top) / b.height * 100;
+  function spot(e) {     // where on the grid, in % of its size
+    var b = gridEl.getBoundingClientRect();
+    return [(e.clientX - b.left) / b.width * 100, (e.clientY - b.top) / b.height * 100];
+  }
+  function tileAt(x, y, loose) {
     var c = Math.round((x - 14.6) / 23.6), r = Math.round((y - 14.6) / 23.6);
     if (c < 0 || c > 3 || r < 0 || r > 3) return -1;
     var dx = x - (14.6 + c * 23.6), dy = y - (14.6 + r * 23.6);
@@ -512,10 +518,11 @@
   function add(n) { path.push(n); snd.pick(path.length); buzz(8); drawPath(); }
 
   gridEl.addEventListener('pointerdown', function (e) {
-    if (!running || press) return;
+    if (!running) return;
     e.preventDefault();
-    var n = tileAt(e, true); if (n < 0) return;
-    press = { id: e.pointerId, moved: false, submit: false, x: e.clientX, y: e.clientY };
+    var xy = spot(e), n = tileAt(xy[0], xy[1], true); if (n < 0) return;
+    if (press && !takeOver()) return;
+    press = { id: e.pointerId, moved: false, submit: false, x: xy[0], y: xy[1], t0: Date.now(), t: Date.now() };
     try { gridEl.setPointerCapture(e.pointerId); } catch (x) {}
     var at = path.indexOf(n);
     if (at >= 0 && at === path.length - 1 && path.length > 1) press.submit = true;       // tap the last cube: enter the word
@@ -524,8 +531,26 @@
     else if (path.length && near(path[path.length - 1], n)) add(n);
     else { path = []; add(n); press.fresh = true; }
   });
+  // A second finger lands while the first is still down, or the first one's lift was never reported
+  // (both happen on tablets). Without this, one resting thumb would block every word.
+  function takeOver() {
+    var p = press, now = Date.now();
+    if (p.moved && now - p.t < 700) return false;          // a word is being swiped: ignore the extra finger
+    press = null;
+    if (p.moved) path = [];
+    else if (now - p.t0 > 500) { if (p.fresh) path = []; }  // a resting thumb: forget it
+    else if (p.submit) submit();                            // quick tapping with two thumbs
+    else if (p.cancel) clearPath();
+    return true;
+  }
+  // Follow the finger in small steps: on a quick swipe a tablet reports only a few points, and letters would be skipped.
   function moveTo(e) {
-    var n = tileAt(e, false); if (n < 0 || !path.length) return;
+    var to = spot(e), x = press.x, y = press.y, dx = to[0] - x, dy = to[1] - y, n = Math.max(1, Math.ceil(Math.sqrt(dx * dx + dy * dy) / 2));
+    for (var k = 1; k <= n; k++) follow(tileAt(x + dx * k / n, y + dy * k / n, false));
+    press.x = to[0]; press.y = to[1]; press.t = Date.now();
+  }
+  function follow(n) {
+    if (n < 0 || !path.length) return;
     var end = path[path.length - 1];
     if (n === end) return;
     if (path.length > 1 && n === path[path.length - 2]) { path.pop(); press.moved = true; drawPath(); return; }  // slide back
@@ -538,6 +563,7 @@
   });
   function lift(e) {
     if (!press || e.pointerId !== press.id) return;
+    if (running && e.type === 'pointerup') moveTo(e);
     var p = press; press = null;
     if (!running) return;
     if (e.type === 'pointercancel') { clearPath(); return; }
@@ -547,6 +573,9 @@
   }
   gridEl.addEventListener('pointerup', lift);
   gridEl.addEventListener('pointercancel', lift);
+  gridEl.addEventListener('lostpointercapture', lift);
+  // Stops Safari treating a swipe on the grid as its own gesture (scroll, zoom, text selection).
+  gridEl.addEventListener('touchstart', function (e) { if (e.cancelable) e.preventDefault(); }, { passive: false });
   function clearPath() { path = []; drawPath(); setWord('', ''); }
 
   function submit() {
@@ -568,7 +597,7 @@
     S.score += p;
     snd.good(p); buzz(20); flash(pp, 'goodF');
     setWord(W + ' <small>+' + p + (tripled ? ' tripled!' : '') + '</small>', 'good', 1100);
-    if (S.opts.power) bonus();
+    if (S.opts.power) bonus(W + ' +' + p);
     if (S.opts.portal && pp.length > 1) {      // portal cubes: first and last change places
       var a = pp[0], b = pp[pp.length - 1], x = S.tiles[a], o = S.ori[a];
       S.tiles[a] = S.tiles[b]; S.tiles[b] = x; S.ori[a] = S.ori[b]; S.ori[b] = o; S.moved = true;
@@ -579,14 +608,14 @@
   }
 
   // Bonus points, as in the old app. Each word can only count towards one bonus.
-  function bonus() {
+  function bonus(word) {
     var f = S.found.slice(S.bonusFrom), n = f.length, pts = 0, why = '';
     if (n >= 5 && f[n - 1].t - f[n - 5].t <= 10) { pts = 5; why = '5 words in 10 seconds'; }
     else if (n >= 3 && f.slice(-3).every(function (x) { return x.w.length >= 5; })) { pts = 5; why = '3 long words in a row'; }
     else if (n >= 3 && f[n - 1].t - f[n - 3].t <= 5) { pts = 3; why = '3 words in 5 seconds'; }
     if (!pts) return;
     S.bonusFrom = S.found.length; S.score += pts; S.bonus = (S.bonus || 0) + pts;
-    snd.bonus(); setWord('Bonus +' + pts + ' <small>' + why + '</small>', 'good', 1800);
+    snd.bonus(); setWord('<small>' + word + ' and bonus +' + pts + '<br>' + why + '</small>', 'good two', 1800);
   }
 
   // ---------- Power-ups and twists ----------
